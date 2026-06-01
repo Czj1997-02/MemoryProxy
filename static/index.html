@@ -1,0 +1,496 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Memory Proxy</title>
+<script src="https://cdn.jsdelivr.net/npm/marked@12.0.1/marked.min.js"></script>
+<style>
+:root {
+  --bg: #1a1a2e;
+  --surface: #16213e;
+  --surface2: #0f3460;
+  --text: #e0e0e0;
+  --text2: #a0a0b0;
+  --accent: #e94560;
+  --accent2: #533483;
+  --user-bg: #1a3a5c;
+  --assistant-bg: #1e2a3a;
+  --border: #2a2a4a;
+  --input-bg: #0d1b2a;
+  --radius: 12px;
+  --shadow: 0 4px 24px rgba(0,0,0,0.3);
+}
+* { margin:0; padding:0; box-sizing:border-box; }
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  background: var(--bg); color: var(--text); height:100vh; overflow:hidden;
+}
+
+/* ── 配置面板 ── */
+.config-overlay {
+  position:fixed; inset:0; background:rgba(0,0,0,0.7); z-index:100;
+  display:flex; align-items:center; justify-content:center;
+}
+.config-panel {
+  background:var(--surface); border:1px solid var(--border); border-radius:var(--radius);
+  padding:32px; width:90%; max-width:520px; box-shadow:var(--shadow);
+}
+.config-panel h2 { margin-bottom:20px; font-size:1.3em; }
+.config-panel label { display:block; margin:12px 0 4px; font-size:0.85em; color:var(--text2); }
+.config-panel input, .config-panel textarea {
+  width:100%; padding:10px 12px; border:1px solid var(--border); border-radius:8px;
+  background:var(--input-bg); color:var(--text); font-size:0.95em; outline:none;
+  transition:border-color 0.2s;
+}
+.config-panel input:focus, .config-panel textarea:focus { border-color:var(--accent); }
+.config-panel textarea { resize:vertical; min-height:60px; font-family:monospace; font-size:0.8em; }
+.config-panel .hint { font-size:0.75em; color:var(--text2); margin-top:2px; }
+.config-panel .actions { display:flex; gap:12px; margin-top:20px; justify-content:flex-end; }
+.btn {
+  padding:10px 24px; border:none; border-radius:8px; cursor:pointer;
+  font-size:0.9em; font-weight:500; transition:all 0.2s;
+}
+.btn-primary { background:var(--accent); color:#fff; }
+.btn-primary:hover { opacity:0.85; }
+.btn-secondary { background:var(--surface2); color:var(--text); }
+.btn-secondary:hover { background:var(--border); }
+
+/* ── 主布局 ── */
+.app { display:flex; flex-direction:column; height:100vh; }
+.chat-header {
+  padding:10px 20px; border-bottom:1px solid var(--border);
+  display:flex; align-items:center; justify-content:space-between;
+  background:var(--surface); flex-shrink:0;
+}
+.chat-header .user-info { font-size:0.85em; color:var(--text2); }
+.chat-header .header-left { display:flex; align-items:center; gap:12px; }
+.chat-header .header-left strong { font-size:1em; }
+
+/* ── 对话区（支持向上滚动加载历史） ── */
+.chat-messages {
+  flex:1; overflow-y:auto; padding:16px 20px;
+  display:flex; flex-direction:column; gap:14px;
+}
+.load-more-indicator {
+  text-align:center; padding:8px; color:var(--text2); font-size:0.8em; flex-shrink:0;
+}
+.load-more-indicator.spinner::after {
+  content:''; display:inline-block; width:14px; height:14px; margin-left:8px;
+  border:2px solid var(--text2); border-top-color:transparent; border-radius:50%;
+  animation:spin 0.8s linear infinite; vertical-align:middle;
+}
+@keyframes spin { to { transform:rotate(360deg); } }
+
+.msg { display:flex; gap:12px; max-width:85%; animation:fadeIn 0.3s; }
+.msg.user { align-self:flex-end; flex-direction:row-reverse; }
+.msg.assistant { align-self:flex-start; }
+.msg .avatar {
+  width:36px; height:36px; border-radius:50%; display:flex;
+  align-items:center; justify-content:center; font-size:1.1em; flex-shrink:0;
+}
+.msg.user .avatar { background:var(--accent); }
+.msg.assistant .avatar { background:var(--accent2); }
+.msg .msg-body { display:flex; flex-direction:column; gap:2px; max-width:100%; }
+.msg .msg-time { font-size:0.7em; color:var(--text2); }
+.msg.user .msg-time { text-align:right; }
+.msg .bubble {
+  padding:12px 16px; border-radius:var(--radius); line-height:1.6;
+  word-break:break-word; min-width:60px;
+}
+.msg.user .bubble { background:var(--user-bg); border-bottom-right-radius:4px; }
+.msg.assistant .bubble { background:var(--assistant-bg); border-bottom-left-radius:4px; }
+
+/* Markdown */
+.bubble p { margin:0 0 8px; }
+.bubble p:last-child { margin:0; }
+.bubble pre { background:#0d1117; border-radius:8px; padding:12px; overflow-x:auto; margin:8px 0; font-size:0.85em; }
+.bubble code { font-family:"Fira Code","Cascadia Code",Consolas,monospace; font-size:0.9em; }
+.bubble :not(pre) > code { background:rgba(255,255,255,0.1); padding:2px 6px; border-radius:4px; }
+.bubble ul, .bubble ol { padding-left:20px; margin:6px 0; }
+.bubble blockquote { border-left:3px solid var(--accent); padding-left:12px; color:var(--text2); margin:8px 0; }
+.bubble table { border-collapse:collapse; width:100%; margin:8px 0; }
+.bubble th, .bubble td { border:1px solid var(--border); padding:6px 10px; text-align:left; font-size:0.9em; }
+.bubble th { background:var(--surface2); }
+.bubble a { color:#64b5f6; }
+
+/* 输入区 */
+.chat-input-area {
+  padding:14px 20px; border-top:1px solid var(--border);
+  display:flex; gap:12px; background:var(--surface); flex-shrink:0;
+}
+.chat-input-area textarea {
+  flex:1; padding:12px; border:1px solid var(--border); border-radius:10px;
+  background:var(--input-bg); color:var(--text); font-size:0.95em;
+  outline:none; resize:none; min-height:44px; max-height:150px;
+  font-family:inherit; transition:border-color 0.2s;
+}
+.chat-input-area textarea:focus { border-color:var(--accent); }
+.chat-input-area .btn-send {
+  padding:12px 24px; background:var(--accent); color:#fff; border:none;
+  border-radius:10px; cursor:pointer; font-size:0.95em; font-weight:500;
+  transition:all 0.2s; white-space:nowrap;
+}
+.chat-input-area .btn-send:hover { opacity:0.85; }
+.chat-input-area .btn-send:disabled { opacity:0.4; cursor:not-allowed; }
+
+@keyframes fadeIn { from { opacity:0; transform:translateY(8px); } to { opacity:1; transform:translateY(0); } }
+
+::-webkit-scrollbar { width:6px; }
+::-webkit-scrollbar-track { background:transparent; }
+::-webkit-scrollbar-thumb { background:var(--border); border-radius:3px; }
+
+@media (max-width:768px) {
+  .msg { max-width:95%; }
+}
+</style>
+</head>
+<body>
+
+<!-- 配置面板 -->
+<div class="config-overlay" id="configOverlay">
+  <div class="config-panel">
+    <h2>⚙️ 连接配置</h2>
+    <label>MEMORY_USER（用户标识）</label>
+    <input id="cfgUser" type="text" placeholder="例如: user_zhangsan" maxlength="512">
+    <span class="hint">用于记忆隔离，不同用户记忆互不可见</span>
+
+    <label>模型 API Base URL（OpenAI 兼容协议）</label>
+    <input id="cfgApiUrl" type="text" placeholder="http://localhost:3000/v1">
+    <span class="hint">填写 LLM 直连地址（到 /v1 层级），代码自动通过 memory 代理转发</span>
+
+    <label>API Key</label>
+    <input id="cfgApiKey" type="password" placeholder="sk-xxx（可选，代理模式下可留空）">
+
+    <label>模型名称</label>
+    <input id="cfgModel" type="text" placeholder="gpt-3.5-turbo / deepseek-chat">
+
+    <label>System Prompt（可选）</label>
+    <textarea id="cfgSystemPrompt" rows="3" placeholder="你是一个有帮助的AI助手。"></textarea>
+
+    <div class="actions">
+      <button class="btn btn-secondary" onclick="loadDefaults()">默认</button>
+      <button class="btn btn-primary" onclick="saveConfig()">开始对话</button>
+    </div>
+  </div>
+</div>
+
+<!-- 主界面 -->
+<div class="app" id="app" style="display:none">
+  <div class="chat-header">
+    <div class="header-left">
+      <strong>💬 Memory Proxy</strong>
+      <span class="user-info" id="userInfo"></span>
+    </div>
+    <button class="btn btn-secondary" onclick="openConfig()" style="padding:6px 14px;font-size:0.8em;">⚙️</button>
+  </div>
+  <div class="chat-messages" id="chatMessages">
+    <div class="load-more-indicator" id="loadMoreTop" style="display:none">加载更早的对话...</div>
+  </div>
+  <div class="chat-input-area">
+    <textarea id="inputBox" rows="1" placeholder="输入消息... (Enter 发送, Shift+Enter 换行)"
+      onkeydown="handleKeyDown(event)"></textarea>
+    <button class="btn-send" id="sendBtn" onclick="sendMessage()">发送</button>
+  </div>
+</div>
+
+<script>
+// ────────── 全局状态 ──────────
+const LS_KEY = 'memory_chat_config';
+let config = {};
+let conversation = [];        // 当前会话的 messages（用于发送给 LLM）
+let historyRecords = [];      // 从 /api/timeline 加载的历史记录（倒序：最新在前）
+let timelineCursor = null;
+let timelineLoading = false;
+let timelineHasMore = true;
+let isNearTop = false;        // 是否在加载历史时保持滚动位置
+let prevScrollHeight = 0;
+
+// ────────── 配置管理 ──────────
+function loadDefaults() {
+  document.getElementById('cfgUser').value = 'default_user';
+  document.getElementById('cfgApiUrl').value = 'http://localhost:3000/v1';
+  document.getElementById('cfgApiKey').value = '';
+  document.getElementById('cfgModel').value = 'gpt-3.5-turbo';
+  document.getElementById('cfgSystemPrompt').value = '你是一个有帮助的AI助手。';
+}
+
+function saveConfig() {
+  let apiUrl = document.getElementById('cfgApiUrl').value.trim();
+  if (!apiUrl) { alert('请填写模型 API Base URL'); return; }
+
+  // 自动补全协议：如果用户输入不含协议，添加 http://
+  if (!/^https?:\/\//i.test(apiUrl)) {
+    apiUrl = 'http://' + apiUrl;
+  }
+
+  // 去掉末尾的 /chat/completions 和多余斜杠
+  apiUrl = apiUrl.replace(/\/chat\/completions\/?$/, '').replace(/\/+$/, '');
+
+  config = {
+    memoryUser: document.getElementById('cfgUser').value.trim() || 'default_user',
+    apiUrl: apiUrl,
+    apiKey: document.getElementById('cfgApiKey').value.trim(),
+    model: document.getElementById('cfgModel').value.trim() || 'gpt-3.5-turbo',
+    systemPrompt: document.getElementById('cfgSystemPrompt').value.trim(),
+  };
+  localStorage.setItem(LS_KEY, JSON.stringify(config));
+  document.getElementById('configOverlay').style.display = 'none';
+  document.getElementById('app').style.display = 'flex';
+  document.getElementById('userInfo').textContent = '👤 ' + config.memoryUser;
+  initConversation();
+  loadHistory();
+}
+
+function openConfig() {
+  document.getElementById('configOverlay').style.display = 'flex';
+}
+
+// 初始化
+(function() {
+  const saved = localStorage.getItem(LS_KEY);
+  if (saved) {
+    try {
+      config = JSON.parse(saved);
+      document.getElementById('cfgUser').value = config.memoryUser || '';
+      document.getElementById('cfgApiUrl').value = config.apiUrl || '';
+      document.getElementById('cfgApiKey').value = config.apiKey || '';
+      document.getElementById('cfgModel').value = config.model || '';
+      document.getElementById('cfgSystemPrompt').value = config.systemPrompt || '';
+      document.getElementById('configOverlay').style.display = 'none';
+      document.getElementById('app').style.display = 'flex';
+      document.getElementById('userInfo').textContent = '👤 ' + config.memoryUser;
+      initConversation();
+      loadHistory();
+    } catch(e) {}
+  } else {
+    loadDefaults();
+  }
+})();
+
+// ────────── 对话管理 ──────────
+function initConversation() {
+  conversation = [];
+  if (config.systemPrompt) {
+    conversation.push({ role: 'system', content: config.systemPrompt });
+  }
+}
+
+// ────────── 渲染：历史记录 + 当前对话 ──────────
+function renderAll() {
+  const container = document.getElementById('chatMessages');
+
+  // 历史记录是倒序的（最新在前），渲染时需要反转
+  const histMsgs = [...historyRecords].reverse(); // 正序（旧→新）
+
+  let html = '';
+  // 加载指示器占位（渲染后通过 DOM 操作调整）
+  html += '<div class="load-more-indicator" id="loadMoreTop" style="display:none">加载更早的对话...</div>';
+
+  if (histMsgs.length === 0 && conversation.filter(m => m.role !== 'system').length === 0) {
+    html += '<div style="text-align:center;color:var(--text2);padding:40px;">💡 开始一段新对话吧</div>';
+  }
+
+  // 历史消息
+  for (const r of histMsgs) {
+    html += buildMsgHtml(r.role, r.content, r.created_at);
+  }
+
+  // 当前对话中的消息
+  for (const m of conversation) {
+    if (m.role === 'system') continue;
+    html += buildMsgHtml(m.role, m.content, m._time || null);
+  }
+
+  container.innerHTML = html;
+
+  // 更新加载指示器
+  const loader = document.getElementById('loadMoreTop');
+  if (loader) {
+    loader.style.display = timelineHasMore ? 'block' : 'none';
+  }
+}
+
+function buildMsgHtml(role, content, ts) {
+  const roleClass = role === 'user' ? 'user' : 'assistant';
+  const avatar = role === 'user' ? '👤' : '🤖';
+  const body = role === 'assistant' ? marked.parse(content) : escapeHtml(content);
+  let timeHtml = '';
+  if (ts) {
+    const d = new Date(ts * 1000);
+    timeHtml = `<div class="msg-time">${d.toLocaleString('zh-CN')}</div>`;
+  }
+  return `<div class="msg ${roleClass}">
+    <div class="avatar">${avatar}</div>
+    <div class="msg-body">
+      ${timeHtml}
+      <div class="bubble">${body}</div>
+    </div>
+  </div>`;
+}
+
+function escapeHtml(text) {
+  const div = document.createElement('div');
+  div.textContent = text;
+  return div.innerHTML;
+}
+
+// ────────── 发送消息 ──────────
+function handleKeyDown(e) {
+  if (e.key === 'Enter' && !e.shiftKey) {
+    e.preventDefault();
+    sendMessage();
+  }
+}
+
+async function sendMessage() {
+  const input = document.getElementById('inputBox');
+  const text = input.value.trim();
+  if (!text) return;
+
+  input.value = '';
+  document.getElementById('sendBtn').disabled = true;
+
+  conversation.push({ role: 'user', content: text, _time: Date.now() / 1000 });
+  renderAll();
+  scrollToBottom();
+
+  // 占位
+  conversation.push({ role: 'assistant', content: '...', _time: Date.now() / 1000 });
+  renderAll();
+  scrollToBottom();
+
+  try {
+    const payload = {
+      model: config.model,
+      messages: conversation.slice(0, -1).map(m => ({ role: m.role, content: m.content })),
+      stream: true,
+    };
+
+    const targetBase = config.apiUrl.replace(/\/+$/, '');
+    const chatUrl = window.location.origin + '/' + targetBase + '/chat/completions';
+    const resp = await fetch(chatUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': config.apiKey ? `Bearer ${config.apiKey}` : '',
+        'MEMORY_USER': config.memoryUser,
+      },
+      body: JSON.stringify(payload),
+    });
+
+    if (!resp.ok) {
+      const errText = await resp.text();
+      throw new Error(`API 错误 (${resp.status}): ${errText}`);
+    }
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let fullContent = '';
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const chunk = decoder.decode(value, { stream: true });
+      const lines = chunk.split('\n');
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith('data:')) continue;
+        const data = trimmed.slice(5).trim();
+        if (data === '[DONE]') break;
+        try {
+          const json = JSON.parse(data);
+          const delta = json.choices?.[0]?.delta;
+          if (delta) {
+            const c = delta.content || delta.reasoning_content || '';
+            if (c) {
+              fullContent += c;
+              conversation[conversation.length - 1].content = fullContent;
+              renderAll();
+              scrollToBottom();
+            }
+          }
+        } catch(e) {}
+      }
+    }
+
+    conversation[conversation.length - 1].content = fullContent || '(空响应)';
+    renderAll();
+
+  } catch(e) {
+    conversation[conversation.length - 1].content = `❌ 错误: ${e.message}`;
+    renderAll();
+  } finally {
+    document.getElementById('sendBtn').disabled = false;
+    input.focus();
+  }
+}
+
+function scrollToBottom() {
+  const el = document.getElementById('chatMessages');
+  requestAnimationFrame(() => { el.scrollTop = el.scrollHeight; });
+}
+
+// ────────── 历史加载（向上滚动分页） ──────────
+async function loadHistory() {
+  if (timelineLoading || !timelineHasMore) return;
+  timelineLoading = true;
+
+  const loader = document.getElementById('loadMoreTop');
+  if (loader) loader.className = 'load-more-indicator spinner';
+
+  try {
+    const params = new URLSearchParams({
+      memory_user: config.memoryUser,
+      page_size: '20',
+    });
+    if (timelineCursor) {
+      params.set('before_id', timelineCursor.before_id);
+      params.set('before_time', timelineCursor.before_time);
+    }
+
+    const resp = await fetch(`/api/timeline?${params}`);
+    const data = await resp.json();
+
+    timelineHasMore = data.has_more;
+    if (data.next_cursor) {
+      timelineCursor = data.next_cursor;
+    }
+
+    // 追加到 historyRecords（倒序，新数据追加到末尾）
+    historyRecords.push(...data.records);
+
+    const container = document.getElementById('chatMessages');
+    prevScrollHeight = container.scrollHeight;
+    renderAll();
+
+    // 保持滚动位置：新内容插入到顶部，需要补偿滚动偏移
+    if (data.records.length > 0 && historyRecords.length > data.records.length) {
+      // 非首次加载，保持滚动位置
+      requestAnimationFrame(() => {
+        container.scrollTop = container.scrollHeight - prevScrollHeight;
+      });
+    } else {
+      // 首次加载，滚到底部
+      scrollToBottom();
+    }
+
+  } catch(e) {
+    console.error('加载历史失败:', e);
+  } finally {
+    timelineLoading = false;
+    if (loader) loader.className = 'load-more-indicator';
+    if (loader) loader.style.display = timelineHasMore ? 'block' : 'none';
+  }
+}
+
+// 向上滚动到顶部时加载更多
+document.getElementById('chatMessages').addEventListener('scroll', function() {
+  const el = this;
+  if (el.scrollTop <= 60 && timelineHasMore && !timelineLoading) {
+    loadHistory();
+  }
+});
+</script>
+</body>
+</html>
